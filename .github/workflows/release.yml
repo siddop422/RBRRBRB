@@ -50,13 +50,13 @@ jobs:
           tar -xJf $archive -C app
           if (!(Test-Path "app/package.json")) { throw "Source archive extraction did not produce app/package.json" }
 
-      - name: Remove duplicate source declarations
+      - name: Remove duplicate declarations in source
         shell: pwsh
         run: |
           @'
           const fs = require("fs");
 
-          function findBlockEnd(source, openIndex) {
+          function blockEnd(source, openIndex) {
             let depth = 0;
             let state = "code";
             let quote = "";
@@ -65,16 +65,11 @@ jobs:
               const c = source[i], n = source[i + 1];
               if (state === "line") { if (c === "\n") state = "code"; continue; }
               if (state === "block") { if (c === "*" && n === "/") { state = "code"; i++; } continue; }
-              if (state === "string") {
+              if (state === "string" || state === "template") {
                 if (escaped) { escaped = false; continue; }
                 if (c === "\\") { escaped = true; continue; }
-                if (c === quote) state = "code";
-                continue;
-              }
-              if (state === "template") {
-                if (escaped) { escaped = false; continue; }
-                if (c === "\\") { escaped = true; continue; }
-                if (c === "`") state = "code";
+                if (state === "string" && c === quote) state = "code";
+                if (state === "template" && c === "`") state = "code";
                 continue;
               }
               if (c === "/" && n === "/") { state = "line"; i++; continue; }
@@ -87,37 +82,103 @@ jobs:
             throw new Error("Unbalanced source block");
           }
 
-          function removeDuplicate(path, marker) {
-            let source = fs.readFileSync(path, "utf8");
-            const first = source.indexOf(marker);
-            const second = source.indexOf(marker, first + marker.length);
-            if (first < 0 || second < 0) throw new Error("Expected duplicate declaration missing: " + marker);
-            const brace = source.indexOf("{", second + marker.length - 1);
-            if (brace < 0) throw new Error("Missing block opener: " + marker);
-            const end = findBlockEnd(source, brace);
-            let tail = end;
-            while (tail < source.length && /\s/.test(source[tail])) tail++;
-            if (source[tail] === ",") tail++;
-            if (source[tail] === "\r") tail++;
-            if (source[tail] === "\n") tail++;
-            source = source.slice(0, second) + source.slice(tail);
-            fs.writeFileSync(path, source, "utf8");
-            console.log("Removed duplicate in " + path + ": " + marker);
+          function bodyOpen(source, declarationIndex) {
+            let paren = 0, square = 0, curly = 0;
+            let state = "code", quote = "", escaped = false;
+            for (let i = declarationIndex; i < source.length; i++) {
+              const c = source[i], n = source[i + 1];
+              if (state === "line") { if (c === "\n") state = "code"; continue; }
+              if (state === "block") { if (c === "*" && n === "/") { state = "code"; i++; } continue; }
+              if (state === "string" || state === "template") {
+                if (escaped) { escaped = false; continue; }
+                if (c === "\\") { escaped = true; continue; }
+                if (state === "string" && c === quote) state = "code";
+                if (state === "template" && c === "`") state = "code";
+                continue;
+              }
+              if (c === "/" && n === "/") { state = "line"; i++; continue; }
+              if (c === "/" && n === "*") { state = "block"; i++; continue; }
+              if (c === "'" || c === '"') { state = "string"; quote = c; continue; }
+              if (c === "`") { state = "template"; continue; }
+              if (c === "(") paren++;
+              else if (c === ")") paren--;
+              else if (c === "[") square++;
+              else if (c === "]") square--;
+              else if (c === "{") {
+                if (paren === 0 && square === 0 && curly === 0) return i;
+                curly++;
+              } else if (c === "}") curly--;
+            }
+            throw new Error("Could not locate declaration body");
           }
 
-          const inv = "app/src/game/inventory.ts";
-          removeDuplicate(inv, "export function canCraftSpikedBat(items: ItemInstance[]): boolean {");
-          removeDuplicate(inv, "export function craftSpikedBat(items: ItemInstance[]): CraftResult {");
+          function removeDuplicateFunctions(path, regex) {
+            let source = fs.readFileSync(path, "utf8");
+            while (true) {
+              regex.lastIndex = 0;
+              const first = regex.exec(source);
+              if (!first) break;
+              regex.lastIndex = first.index + first[0].length;
+              const second = regex.exec(source);
+              if (!second) break;
+              const open = bodyOpen(source, second.index);
+              const end = blockEnd(source, open);
+              let tail = end;
+              while (tail < source.length && /\s/.test(source[tail])) tail++;
+              if (source[tail] === ";") tail++;
+              if (source[tail] === "\r") tail++;
+              if (source[tail] === "\n") tail++;
+              source = source.slice(0, second.index) + source.slice(tail);
+              fs.writeFileSync(path, source, "utf8");
+              console.log("Removed duplicate function from " + path + ": " + second[1]);
+            }
+          }
 
-          const audio = "app/src/game/audio.ts";
-          removeDuplicate(audio, "public playShotgun(): void {");
-          removeDuplicate(audio, "public playHorn(): void {");
+          function removeDuplicateItemKeys(path) {
+            let source = fs.readFileSync(path, "utf8");
+            const start = source.indexOf("export const ITEM_DEFS:");
+            if (start < 0) throw new Error("ITEM_DEFS catalog not found");
+            const open = source.indexOf("{", start);
+            const end = blockEnd(source, open);
+            const catalog = source.slice(start, end);
+            const seen = new Set();
+            const keys = /^  ([A-Za-z_$][\w$]*):\s*\{/gm;
+            let match;
+            while ((match = keys.exec(catalog)) !== null) {
+              const key = match[1];
+              if (seen.has(key)) {
+                const absolute = start + match.index;
+                const brace = source.indexOf("{", absolute + match[0].lastIndexOf("{"));
+                const itemEnd = blockEnd(source, brace);
+                let tail = itemEnd;
+                while (tail < source.length && /\s/.test(source[tail])) tail++;
+                if (source[tail] === ",") tail++;
+                if (source[tail] === "\r") tail++;
+                if (source[tail] === "\n") tail++;
+                source = source.slice(0, absolute) + source.slice(tail);
+                fs.writeFileSync(path, source, "utf8");
+                console.log("Removed duplicate ITEM_DEFS entry: " + key);
+                return removeDuplicateItemKeys(path);
+              }
+              seen.add(key);
+            }
+          }
 
-          const data = "app/src/game/data.ts";
-          removeDuplicate(data, "spiked_bat: {");
-          removeDuplicate(data, "coffee: {");
+          removeDuplicateFunctions(
+            "app/src/game/inventory.ts",
+            /^export function (canCraftSpikedBat|craftSpikedBat)\s*\(/gm
+          );
+          removeDuplicateFunctions(
+            "app/src/game/audio.ts",
+            /^\s*public (\w+)\s*\(/gm
+          );
+          removeDuplicateItemKeys("app/src/game/data.ts");
           '@ | node
-          if ($LASTEXITCODE -ne 0) { throw "Source duplicate-cleanup script failed." }
+          if ($LASTEXITCODE -ne 0) { throw "Duplicate source cleanup failed." }
+
+      - name: Pin supported TypeScript compiler
+        working-directory: app
+        run: npm pkg set devDependencies.typescript="~5.9.3"
 
       - name: Install JavaScript dependencies
         working-directory: app
