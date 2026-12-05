@@ -112,46 +112,6 @@ jobs:
             throw new Error("Could not locate declaration body");
           }
 
-          function functionBodyOpen(source, declarationIndex) {
-            let depth = 0;
-            let state = "code";
-            let quote = "";
-            let escaped = false;
-            let closeParen = -1;
-            for (let i = source.indexOf("(", declarationIndex); i < source.length; i++) {
-              const c = source[i], n = source[i + 1];
-              if (state === "line") { if (c === "\n") state = "code"; continue; }
-              if (state === "block") { if (c === "*" && n === "/") { state = "code"; i++; } continue; }
-              if (state === "string" || state === "template") {
-                if (escaped) { escaped = false; continue; }
-                if (c === "\\") { escaped = true; continue; }
-                if (state === "string" && c === quote) state = "code";
-                if (state === "template" && c.charCodeAt(0) === 96) state = "code";
-                continue;
-              }
-              if (c === "/" && n === "/") { state = "line"; i++; continue; }
-              if (c === "/" && n === "*") { state = "block"; i++; continue; }
-              if (c === "'" || c === '"') { state = "string"; quote = c; continue; }
-              if (c.charCodeAt(0) === 96) { state = "template"; continue; }
-              if (c === "(") depth++;
-              if (c === ")" && --depth === 0) { closeParen = i; break; }
-            }
-            if (closeParen < 0) throw new Error("Could not find function parameter close");
-            let i = closeParen + 1;
-            while (i < source.length && /\s/.test(source[i])) i++;
-            if (source[i] === ":") {
-              i++;
-              while (i < source.length && /\s/.test(source[i])) i++;
-              if (source[i] === "{") {
-                i = blockEnd(source, i);
-                while (i < source.length && /\s/.test(source[i])) i++;
-              }
-            }
-            const body = source.indexOf("{", i);
-            if (body < 0) throw new Error("Could not find function implementation body");
-            return body;
-          }
-
           function removeDuplicateFunctions(path, regex, findBody = bodyOpen) {
             let source = fs.readFileSync(path, "utf8");
             while (true) {
@@ -204,11 +164,22 @@ jobs:
             }
           }
 
-          removeDuplicateFunctions(
-            "app/src/game/inventory.ts",
-            /^export function (canCraftSpikedBat|craftSpikedBat)\s*\(/gm,
-            functionBodyOpen
-          );
+          function normalizeSpikedBatCrafting(path) {
+            let source = fs.readFileSync(path, "utf8");
+            const first = source.indexOf("export function canCraftSpikedBat(");
+            const endExport = source.indexOf("export const INFECTION_CHANCE", first);
+            if (first < 0 || endExport < 0) throw new Error("Could not locate the Spiked Bat crafting section.");
+            let start = source.lastIndexOf("/**", first);
+            if (start < 0) start = first;
+            let end = source.lastIndexOf("/**", endExport);
+            if (end <= first) end = endExport;
+            const canonical = "/** Check if the player has the ingredients for a Spiked Baseball Bat. */\nexport function canCraftSpikedBat(items: ItemInstance[]): boolean {\n  return (\n    countItem(items, 'baseball_bat') >= 1 &&\n    countItem(items, 'hammer') >= 1 &&\n    countItem(items, 'nails') >= 4\n  );\n}\n\n/** Craft a Spiked Baseball Bat; the Hammer is kept. */\nexport function craftSpikedBat(\n  items: ItemInstance[]\n): { ok: boolean; newItem?: ItemInstance; message: string } {\n  if (!canCraftSpikedBat(items)) {\n    return { ok: false, message: 'Need Baseball Bat, Hammer, and 4 Nails.' };\n  }\n  const batIdx = items.findIndex((i) => i.defId === 'baseball_bat');\n  if (batIdx === -1) return { ok: false, message: 'Need a Baseball Bat.' };\n  items.splice(batIdx, 1);\n  consumeItemQty(items, 'nails', 4);\n  const spiked = createItem('spiked_bat', 1);\n  items.push(spiked);\n  return { ok: true, newItem: spiked, message: 'Crafted Spiked Baseball Bat!' };\n}";
+            source = source.slice(0, start) + canonical + "\n\n" + source.slice(end);
+            fs.writeFileSync(path, source, "utf8");
+            console.log("Normalized Spiked Bat crafting implementations in " + path);
+          }
+
+          normalizeSpikedBatCrafting("app/src/game/inventory.ts");
           removeDuplicateFunctions(
             "app/src/game/audio.ts",
             /^\s*public (\w+)\s*\(/gm
