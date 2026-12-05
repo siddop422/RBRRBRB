@@ -33,7 +33,7 @@ jobs:
         with:
           workspaces: app/src-tauri -> target
 
-      - name: Reassemble compressed game source
+      - name: Reassemble and extract compressed game source
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force app | Out-Null
@@ -49,6 +49,25 @@ jobs:
           }
           tar -xJf $archive -C app
           if (!(Test-Path "app/package.json")) { throw "Source archive extraction did not produce app/package.json" }
+
+      - name: Remove duplicate Spiked Bat implementation
+        shell: pwsh
+        run: |
+          $inventoryPath = "app/src/game/inventory.ts"
+          $sourceText = [System.IO.File]::ReadAllText($inventoryPath).Replace("`r`n", "`n")
+          $marker = "export function canCraftSpikedBat(items: ItemInstance[]): boolean {"
+          $first = $sourceText.IndexOf($marker)
+          if ($first -lt 0) { throw "Spiked Bat crafting implementation was not found." }
+          $second = $sourceText.IndexOf($marker, $first + $marker.Length)
+          if ($second -lt 0) { throw "Duplicate Spiked Bat crafting declaration was not found." }
+          $blockStart = $sourceText.LastIndexOf("/**", $second)
+          $returnMarker = "return { ok: true, newItem: spiked, message: 'Crafted Spiked Baseball Bat!' };"
+          $returnEnd = $sourceText.IndexOf($returnMarker, $second)
+          if ($blockStart -lt 0 -or $returnEnd -lt 0) { throw "Could not locate the duplicate Spiked Bat block boundaries." }
+          $blockEnd = $sourceText.IndexOf("`n}", $returnEnd)
+          if ($blockEnd -lt 0) { throw "Could not locate the duplicate Spiked Bat closing brace." }
+          $sourceText = $sourceText.Remove($blockStart, ($blockEnd + 2) - $blockStart)
+          [System.IO.File]::WriteAllText($inventoryPath, $sourceText, [System.Text.UTF8Encoding]::new($false))
 
       - name: Install JavaScript dependencies
         working-directory: app
