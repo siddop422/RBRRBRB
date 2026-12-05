@@ -180,6 +180,47 @@ jobs:
           }
 
           normalizeSpikedBatCrafting("app/src/game/inventory.ts");
+
+          // Tauri requires a Windows ICO resource even when the game has no custom artwork.
+          const iconSize = 32;
+          const iconDir = "app/src-tauri/icons";
+          fs.mkdirSync(iconDir, { recursive: true });
+          const directory = Buffer.alloc(22);
+          directory.writeUInt16LE(0, 0);
+          directory.writeUInt16LE(1, 2);
+          directory.writeUInt16LE(1, 4);
+          directory[6] = iconSize;
+          directory[7] = iconSize;
+          directory.writeUInt16LE(1, 10);
+          directory.writeUInt16LE(32, 12);
+          const dib = Buffer.alloc(40);
+          dib.writeUInt32LE(40, 0);
+          dib.writeInt32LE(iconSize, 4);
+          dib.writeInt32LE(iconSize * 2, 8);
+          dib.writeUInt16LE(1, 12);
+          dib.writeUInt16LE(32, 14);
+          dib.writeUInt32LE(iconSize * iconSize * 4, 20);
+          const pixels = Buffer.alloc(iconSize * iconSize * 4);
+          for (let y = 0; y < iconSize; y++) {
+            for (let x = 0; x < iconSize; x++) {
+              const offset = ((iconSize - 1 - y) * iconSize + x) * 4;
+              const cross = Math.abs(x - y) <= 2 || Math.abs((iconSize - 1 - x) - y) <= 2;
+              const edge = x < 2 || y < 2 || x >= iconSize - 2 || y >= iconSize - 2;
+              const r = cross ? 190 : edge ? 95 : 28;
+              const g = cross ? 58 : edge ? 112 : 36;
+              const b = cross ? 48 : edge ? 130 : 44;
+              pixels[offset] = b;
+              pixels[offset + 1] = g;
+              pixels[offset + 2] = r;
+              pixels[offset + 3] = 255;
+            }
+          }
+          const andMask = Buffer.alloc(((iconSize + 31) >> 5) * 4 * iconSize);
+          const iconImage = Buffer.concat([dib, pixels, andMask]);
+          directory.writeUInt32LE(iconImage.length, 14);
+          directory.writeUInt32LE(directory.length, 18);
+          fs.writeFileSync(`${iconDir}/icon.ico`, Buffer.concat([directory, iconImage]));
+          console.log("Generated the required Windows icon resource.");
           const zlib = require("zlib");
           fs.writeFileSync("app/src/game/audio.ts", zlib.gunzipSync(Buffer.from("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", "base64")), "utf8");
           console.log("Restored the canonical audio module from the uploaded game source.");
