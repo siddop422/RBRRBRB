@@ -120,31 +120,31 @@ jobs:
             let closeParen = -1;
             for (let i = source.indexOf("(", declarationIndex); i < source.length; i++) {
               const c = source[i], n = source[i + 1];
-              if (state === "line") { if (c === "\\n") state = "code"; continue; }
+              if (state === "line") { if (c === "\n") state = "code"; continue; }
               if (state === "block") { if (c === "*" && n === "/") { state = "code"; i++; } continue; }
               if (state === "string" || state === "template") {
                 if (escaped) { escaped = false; continue; }
-                if (c === "\\\\") { escaped = true; continue; }
+                if (c === "\\") { escaped = true; continue; }
                 if (state === "string" && c === quote) state = "code";
-                if (state === "template" && c === "`") state = "code";
+                if (state === "template" && c.charCodeAt(0) === 96) state = "code";
                 continue;
               }
               if (c === "/" && n === "/") { state = "line"; i++; continue; }
               if (c === "/" && n === "*") { state = "block"; i++; continue; }
               if (c === "'" || c === '"') { state = "string"; quote = c; continue; }
-              if (c === "`") { state = "template"; continue; }
+              if (c.charCodeAt(0) === 96) { state = "template"; continue; }
               if (c === "(") depth++;
               if (c === ")" && --depth === 0) { closeParen = i; break; }
             }
             if (closeParen < 0) throw new Error("Could not find function parameter close");
             let i = closeParen + 1;
-            while (i < source.length && /\\s/.test(source[i])) i++;
+            while (i < source.length && /\s/.test(source[i])) i++;
             if (source[i] === ":") {
               i++;
-              while (i < source.length && /\\s/.test(source[i])) i++;
+              while (i < source.length && /\s/.test(source[i])) i++;
               if (source[i] === "{") {
                 i = blockEnd(source, i);
-                while (i < source.length && /\\s/.test(source[i])) i++;
+                while (i < source.length && /\s/.test(source[i])) i++;
               }
             }
             const body = source.indexOf("{", i);
@@ -206,7 +206,8 @@ jobs:
 
           removeDuplicateFunctions(
             "app/src/game/inventory.ts",
-            /^export function (canCraftSpikedBat|craftSpikedBat)\s*\(/gm
+            /^export function (canCraftSpikedBat|craftSpikedBat)\s*\(/gm,
+            functionBodyOpen
           );
           removeDuplicateFunctions(
             "app/src/game/audio.ts",
