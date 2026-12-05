@@ -1,0 +1,102 @@
+name: Build and publish Knox Isometric Survival
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: knox-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-and-release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      - name: Reassemble compressed game source
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force app | Out-Null
+          $archive = "source/knox-isometric-survival-source.tar.xz"
+          $stream = [System.IO.File]::Create($archive)
+          try {
+            Get-ChildItem "source/parts/part-*.bin" | Sort-Object Name | ForEach-Object {
+              $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+              $stream.Write($bytes, 0, $bytes.Length)
+            }
+          } finally {
+            $stream.Dispose()
+          }
+          tar -xJf $archive -C app
+          if (!(Test-Path "app/package.json")) { throw "Source archive extraction did not produce app/package.json" }
+
+      - name: Install JavaScript dependencies
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Run game rules tests
+        working-directory: app
+        run: npm test
+
+      - name: Type-check source
+        working-directory: app
+        run: npm run lint
+
+      - name: Build Windows desktop app
+        working-directory: app
+        run: npx tauri build --bundles nsis
+
+      - name: Stage release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          if (!(Test-Path "app/dist/index.html")) { throw "Offline HTML build not found." }
+          Copy-Item app/dist/index.html artifacts/Knox-Isometric-Survival.html
+          $portable = Get-Item app/src-tauri/target/release/knox-isometric-survival.exe -ErrorAction Stop
+          Copy-Item $portable.FullName artifacts/Knox-Isometric-Survival-Portable.exe
+          $installer = Get-ChildItem app/src-tauri/target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          if (!$installer) { throw "NSIS installer was not produced." }
+          Copy-Item $installer.FullName artifacts/Knox-Isometric-Survival-Setup.exe
+          Copy-Item source/knox-isometric-survival-source.tar.xz artifacts/Knox-Isometric-Survival-Source.tar.xz
+          Get-FileHash artifacts/* -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $([System.IO.Path]::GetFileName($_.Path))" } |
+            Set-Content artifacts/SHA256SUMS.txt
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Knox Isometric Survival v1.0.0
+          target_commitish: ${{ github.sha }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/Knox-Isometric-Survival-Setup.exe
+            artifacts/Knox-Isometric-Survival-Portable.exe
+            artifacts/Knox-Isometric-Survival.html
+            artifacts/Knox-Isometric-Survival-Source.tar.xz
+            artifacts/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
